@@ -744,6 +744,120 @@ Yields:
 </html>
 ```
 
+### `processor.processBatch(documents[, options])`
+
+Process many documents through the same [parse, run, and stringify][overview]
+phases as [`processor.process`][api-process].
+
+Each document runs through the configured processor independently. The batch
+layer never rebuilds nodes, never serializes a tree and parses it back, and
+never JSON-clones nodes on the hot path: the position objects produced by the
+parser (`position.start` / `position.end` with line, column, and offset) are
+the very objects that flow through the batch and into the results. Text, tree
+structure, source positions, and per-document errors therefore match
+processing every document with `process` or `processSync` on its own.
+
+`documents` can be an array of strings, `Uint8Array`s, [`VFile`][vfile]s, or
+descriptors (`{id | name | path, input | content | text | …}`), an object map
+of id to document, or a sync/async iterable.
+
+```js
+import {unified} from 'unified'
+
+const processor = unified().use(/* …parser, plugins, compiler… */)
+
+const controller = new AbortController()
+
+const report = await processor.processBatch(
+  {
+    'a.md': '# Alpha',
+    'b.md': '# Beta'
+  },
+  {
+    checkpointDir: '/tmp/editor-batch',
+    signal: controller.signal,
+    onItem(item) {
+      // `item.tree` still carries every node's source position.
+      editor.apply(item.id, item.value, item.tree)
+    },
+    onProgress(progress) {
+      console.log(progress.succeeded + '/' + progress.total)
+    }
+  }
+)
+
+if (report.status === 'completed') {
+  // `report.results` is ordered like the input; `report.byId` maps id → entry.
+  for (const entry of report.results) {
+    console.log(entry.id, entry.value)
+  }
+}
+```
+
+The report has `status` (`completed`, `completed-with-errors`, `canceled`,
+`failed`), ordered `results`, `byId`, `succeeded` / `failed` / `processed` /
+`skipped` counters, and `cursor` (the first index not covered by the verified
+prefix). Each result keeps the compiled `value` by default; set
+`retainResults: false` for bounded-memory streaming when consuming items in
+`onItem`. Set `includeTrees: true` or `includeFiles: true` to attach the
+position-bearing tree or `VFile` to report entries (the `onItem` callback
+always receives the full live item, including `tree` and `file`). Use
+`onError: 'continue'` to collect every per-document error instead of stopping
+at the first failure; the default is `'stop'`.
+
+The synchronous counterpart is `processor.processBatchSync(documents[,
+options])`: it drives the same phases synchronously and throws the same
+“finished async” error as [`processor.processSync`][api-process-sync] when an
+asynchronous transformer is configured.
+
+#### Checkpoints, cancellation, and restart
+
+When `checkpointDir` is set, every successfully processed document is appended
+as one durable record to `journal.jsonl` (its compiled output and content
+hash); `state.json` is replaced atomically at phase boundaries. The journal is
+the source of truth. A cancellation, a plugin error, or a hard process exit
+therefore leaves a complete, ordered verified prefix. Reopen the same
+directory with the same ordered document plan and processor configuration and
+the prefix is skipped:
+
+```js
+import {openBatch} from 'unified/batch'
+
+const transaction = processor.openBatch('/tmp/editor-batch', documents, {
+  signal: new AbortController().signal
+})
+
+const report = await transaction.run() // or transaction.runSync()
+```
+
+The `unified/batch` subpath also exports the functional forms
+`processBatch(processor, documents, options)`,
+`processBatchSync(processor, documents, options)`, and
+`openBatch(processor, checkpointDirectory, documents, options)`, plus
+`BatchTransaction` and the `BatchPlanMismatchError`, `BatchProcessingError`,
+and `BatchCanceledError` classes.
+
+A plan whose document ids or contents changed, or whose processor
+configuration changed, is rejected with `BatchPlanMismatchError`; use a new
+checkpoint directory or pass `reset: true` to start over. A torn final journal
+line left by a killed process is truncated and that document is redone. A
+document that fails is never marked done, so resuming re-runs it through a
+fresh pipeline execution; the partial state of a failed handler is never
+reused.
+
+The existing `process`, `processSync`, `run`, `runSync`, `parse`,
+`stringify`, `freeze`, and `use` behavior, the frozen-processor contract, and
+plugin ordering are unchanged: the batch methods are additive and reuse the
+same phase pipeline.
+
+The repository includes a fixed-scale acceptance gate: `node test/batch-gate.mjs`
+processes 30 000 documents of 64 position-rich nodes each, takes the median of
+three runs, and fails unless the median is at most 5 000 ms and the batch
+layer's additional peak RSS over an independent sequential `processSync` loop
+is at most 64 MiB. `node --test test/batch.test.js` covers text/tree/position
+parity, per-document errors, cancellation, plugin-failure recovery, real-process
+crash/restart, checkpoint repair, plan drift, and compatibility.
+
 ### `processor.run(tree[, file][, done])`
 
 Run *[transformers][api-transformer]* on a syntax tree.
@@ -1829,6 +1943,8 @@ work on [`ware`][ware], as it was a huge initial inspiration.
 [api-preset]: #preset
 
 [api-process]: #processorprocessfile-done
+
+[api-process-sync]: #processorprocesssyncfile
 
 [api-process-callback]: #processcallback
 

@@ -33,7 +33,11 @@
     "typescript": "^5.0.0",
     "xo": "^0.59.0"
   },
-  "exports": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./batch": "./lib/batch.js",
+    "./package.json": "./package.json"
+  },
   "files": [
     "lib/",
     "index.d.ts",
@@ -87,6 +91,8 @@
     "prepack": "npm run build && npm run format",
     "test": "npm run build && npm run format && npm run test-coverage",
     "test-api": "node --conditions development test/index.js",
+    "test-batch": "node --test test/batch.test.js",
+    "gate-batch": "node test/batch-gate.mjs",
     "test-coverage": "c8 --100 --check-coverage --reporter lcov npm run test-api"
   },
   "sideEffects": false,

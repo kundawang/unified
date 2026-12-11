@@ -10,4 +10,5 @@ import './run.js'
 import './run-sync.js'
 import './stringify.js'
 import './use.js'
+import './batch.test.js'
 /* eslint-enable import/no-unassigned-import */
